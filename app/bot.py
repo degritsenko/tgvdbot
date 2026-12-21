@@ -13,9 +13,8 @@ from telegram import Update
 from telegram.error import BadRequest, NetworkError, RetryAfter
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes, MessageHandler, filters
 
-import config
-import downloader
-from utils import (
+from . import config, downloader
+from .utils import (
     SafeLogFormatter,
     UserFacingError,
     clean_downloads,

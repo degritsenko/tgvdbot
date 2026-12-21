@@ -10,9 +10,8 @@ from uuid import uuid4
 
 import yt_dlp
 
-import config
-import threads
-from utils import (
+from . import config, threads
+from .utils import (
     SizeExceeded,
     UserFacingError,
     check_progress,

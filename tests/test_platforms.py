@@ -337,11 +337,11 @@ class PlatformParsingTest(unittest.TestCase):
         os.environ.setdefault("TELEGRAM_BOT_TOKEN", "test-token")
         os.environ.setdefault("DOWNLOAD_DIR", "/tmp/tgvdbot-tests")
         cls._install_dependency_stubs()
-        cls.bot = importlib.import_module("bot")
-        cls.config = importlib.import_module("config")
-        cls.downloader = importlib.import_module("downloader")
-        cls.threads = importlib.import_module("threads")
-        cls.utils = importlib.import_module("utils")
+        cls.bot = importlib.import_module("app.bot")
+        cls.config = importlib.import_module("app.config")
+        cls.downloader = importlib.import_module("app.downloader")
+        cls.threads = importlib.import_module("app.threads")
+        cls.utils = importlib.import_module("app.utils")
 
     @staticmethod
     def _install_dependency_stubs():

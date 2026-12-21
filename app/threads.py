@@ -10,8 +10,8 @@ import urllib.request
 from typing import Optional
 from urllib.parse import urlparse
 
-import config
-from utils import (
+from . import config
+from .utils import (
     UserFacingError,
     check_space,
     logger,

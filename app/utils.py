@@ -9,7 +9,7 @@ import traceback
 from typing import Optional
 from urllib.parse import urlparse
 
-import config
+from . import config
 
 
 logger = logging.getLogger("bot")

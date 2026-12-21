@@ -5,6 +5,8 @@ cookies/
 downloads/
 tests/
 __pycache__/
+**/__pycache__/
+**/*.py[cod]
 *.py[cod]
 *.log
 .DS_Store

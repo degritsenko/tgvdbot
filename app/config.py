@@ -1,3 +1,5 @@
+"""Environment settings and platform hosts."""
+
 import os
 from urllib.parse import urlparse
 
