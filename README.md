@@ -4,6 +4,9 @@ Telegram video downloader for **YouTube** (videos, Shorts and archived streams u
 
 Choose one standalone Compose file: cloud or local.
 
+Up to 3 downloads run in parallel (`MAX_PARALLEL_DOWNLOADS`). Extra requests wait in memory.
+Each user can have one request at a time, including queueing and delivery.
+
 ## Cloud API (50 MB)
 
 Create `.env` next to `docker-compose.yaml`:

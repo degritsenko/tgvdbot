@@ -67,6 +67,8 @@ if MAX_FILE_SIZE <= 0:
     raise RuntimeError("MAX_FILE_SIZE должен быть положительным")
 SIZE_LIMIT_TEXT = f"{MAX_FILE_SIZE / 1024 / 1024:g} МБ"
 MAX_PARALLEL_DOWNLOADS = get_env_int("MAX_PARALLEL_DOWNLOADS", 3)
+if MAX_PARALLEL_DOWNLOADS < 1:
+    raise RuntimeError("MAX_PARALLEL_DOWNLOADS должен быть положительным")
 RATE_LIMIT_REQUESTS = get_env_int("RATE_LIMIT_REQUESTS", 5)
 RATE_LIMIT_WINDOW = get_env_int("RATE_LIMIT_WINDOW", 60)
 INSTAGRAM_COOKIES = os.getenv("INSTAGRAM_COOKIES", "/app/cookies/instagram.txt")
@@ -167,6 +169,7 @@ logging.getLogger("yt_dlp").setLevel(logging.ERROR)
 # =======================
 
 DOWNLOAD_SEMAPHORE = asyncio.Semaphore(MAX_PARALLEL_DOWNLOADS)
+ACTIVE_USERS: set[int] = set()
 LAST_REQUESTS: dict[int, list[float]] = defaultdict(list)
 
 
@@ -1137,6 +1140,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Доступ ограничен. Обратись к владельцу бота в личном чате.")
         return
 
+    if user_id in ACTIVE_USERS:
+        await update.message.reply_text("Твой предыдущий запрос ещё не завершён. Дождись ответа.")
+        return
+
     allowed, wait = is_allowed(user_id)
     if not allowed:
         await update.message.reply_text(f"Подожди {wait} сек.")
@@ -1149,11 +1156,25 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    status = await update.message.reply_text("Загружаю...")
+    ACTIVE_USERS.add(user_id)
+    try:
+        await process_download(update, url, user_id, platform)
+    finally:
+        ACTIVE_USERS.discard(user_id)
+
+
+async def process_download(update, url, user_id, platform):
+    status = None
     filepath: Optional[str] = None
 
     try:
+        if DOWNLOAD_SEMAPHORE.locked():
+            status = await update.message.reply_text("В очереди на скачивание...")
         async with DOWNLOAD_SEMAPHORE:
+            if status is None:
+                status = await update.message.reply_text("Загружаю...")
+            else:
+                await safe_edit_status(status, "Загружаю...")
             filepath = await asyncio.to_thread(download_video, url, user_id, platform)
 
         await safe_edit_status(status, "Отправляю...")
@@ -1175,6 +1196,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await safe_edit_status(status, str(exc))
     except (NetworkError, RetryAfter) as exc:
         log_telegram_error(exc)
+        if status is None:
+            return
         await safe_edit_status(
             status,
             "Telegram не смог обработать запрос. Попробуй позже."
@@ -1221,7 +1244,9 @@ def main():
     clean_downloads()
     logger.info("Bot started")
 
-    builder = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN)
+    builder = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).concurrent_updates(
+        max(12, MAX_PARALLEL_DOWNLOADS * 2)
+    )
     if TELEGRAM_API_URL:
         builder.base_url(f"{TELEGRAM_API_URL}/bot").base_file_url(
             f"{TELEGRAM_API_URL}/file/bot"
