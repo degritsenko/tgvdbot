@@ -6,6 +6,8 @@ Choose one standalone Compose file: cloud or local.
 
 Up to 3 downloads run in parallel (`MAX_PARALLEL_DOWNLOADS`). Extra requests wait in memory.
 Each user can have one request at a time, including queueing and delivery.
+YouTube uses Deno and one download slot at a time. yt-dlp caches extraction data
+in `downloads/.cache/yt-dlp`, not the downloaded videos.
 
 ## Cloud API (50 MB)
 

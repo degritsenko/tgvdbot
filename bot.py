@@ -18,6 +18,7 @@ import time
 import traceback
 import urllib.request
 from collections import defaultdict
+from contextlib import nullcontext
 from typing import Optional
 from urllib.parse import parse_qs, quote, unquote, urlparse
 from uuid import uuid4
@@ -169,6 +170,7 @@ logging.getLogger("yt_dlp").setLevel(logging.ERROR)
 # =======================
 
 DOWNLOAD_SEMAPHORE = asyncio.Semaphore(MAX_PARALLEL_DOWNLOADS)
+YOUTUBE_SEMAPHORE = asyncio.Semaphore(1)
 ACTIVE_USERS: set[int] = set()
 LAST_REQUESTS: dict[int, list[float]] = defaultdict(list)
 
@@ -725,7 +727,9 @@ def build_ydl_opts(outtmpl: str, platform: str, format_selector: str) -> dict:
 
     if platform == "youtube":
         ydl_opts.pop("user_agent")
-        ydl_opts.update(js_runtimes={"node": {}}, format=lambda ctx: youtube_formats(ctx, int(format_selector)))
+        ydl_opts.update(js_runtimes={"deno": {}},
+                        cachedir=os.path.abspath(os.path.join(DOWNLOAD_DIR, ".cache", "yt-dlp")),
+                        format=lambda ctx: youtube_formats(ctx, int(format_selector)))
     elif format_selector.startswith("social:"):
         skip = int(format_selector.split(":")[1])
         ydl_opts["format"] = lambda ctx: social_formats(ctx, skip)
@@ -846,12 +850,8 @@ def download_video(url: str, user_id: int, platform: str) -> str:
     os.makedirs(DOWNLOAD_DIR, exist_ok=True)
     unique_id = uuid4().hex
     result = None
-    started = time.monotonic()
     try:
         result = download_attempts(url, user_id, platform, unique_id)
-        elapsed = time.monotonic() - started
-        logger.info("[user=%s] platform=%s size_mib=%.2f duration_s=%s download_s=%.2f",
-                    user_id, platform, os.path.getsize(result) / 1024**2, video_duration(result), elapsed)
         return result
     finally:
         clean_downloads(f"video_{user_id}_{unique_id}_", result)
@@ -888,12 +888,6 @@ def download_attempts(url: str, user_id: int, platform: str, unique_id: str) -> 
             attempt_platform = parse_platform(attempt_url) or platform
             filepath = download_with_format(attempt_url, outtmpl, attempt_platform, format_selector)
             size = os.path.getsize(filepath)
-            logger.info(
-                "[user=%s] attempt=%s downloaded %.1f MB",
-                user_id,
-                attempt_index,
-                size / 1024 / 1024,
-            )
 
             if size <= MAX_FILE_SIZE:
                 return filepath
@@ -1168,28 +1162,34 @@ async def process_download(update, url, user_id, platform):
     filepath: Optional[str] = None
 
     try:
-        if DOWNLOAD_SEMAPHORE.locked():
+        youtube = platform == "youtube"
+        if DOWNLOAD_SEMAPHORE.locked() or (youtube and YOUTUBE_SEMAPHORE.locked()):
             status = await update.message.reply_text("В очереди на скачивание...")
-        async with DOWNLOAD_SEMAPHORE:
+        async with (YOUTUBE_SEMAPHORE if youtube else nullcontext()), DOWNLOAD_SEMAPHORE:
             if status is None:
                 status = await update.message.reply_text("Загружаю...")
             else:
                 await safe_edit_status(status, "Загружаю...")
+            started = time.monotonic()
             filepath = await asyncio.to_thread(download_video, url, user_id, platform)
+            elapsed = time.monotonic() - started
 
         await safe_edit_status(status, "Отправляю...")
         dimensions = await asyncio.to_thread(read_mp4_dimensions, filepath)
         video_options = {"supports_streaming": True}
         if dimensions:
             video_options.update(width=dimensions[0], height=dimensions[1])
-            logger.info("[user=%s] sending video dimensions=%sx%s", user_id, *dimensions)
+        duration = await asyncio.to_thread(video_duration, filepath)
+        logger.info("[user=%s] downloaded size_mib=%.2f resolution=%s duration_s=%s download_s=%.2f",
+                    user_id, os.path.getsize(filepath) / 1024**2,
+                    "%sx%s" % dimensions if dimensions else "unknown", duration, elapsed)
+        send_started = time.monotonic()
         if TELEGRAM_API_URL:
             await update.message.reply_video(os.path.abspath(filepath), read_timeout=1800, **video_options)
         else:
             with open(filepath, "rb") as file_obj:
                 await update.message.reply_video(file_obj, **video_options)
-
-        logger.info("[user=%s] sent", user_id)
+        logger.info("[user=%s] sent telegram_upload_s=%.2f", user_id, time.monotonic() - send_started)
 
     except UserFacingError as exc:
         logger.info("[user=%s] user-facing error: %s", user_id, exc)
