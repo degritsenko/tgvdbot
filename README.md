@@ -1,70 +1,45 @@
 # tgvdbot
-Telegram bot for downloading videos from **X (Twitter)**, **Instagram Reels**, **Threads**, and **Facebook Reels**.
 
-Built on `yt-dlp` with a Threads extractor plugin.
+Telegram video downloader for **YouTube** (including Shorts, up to 720p), **X**, **Instagram**, **Threads** and **public Facebook Reels**. No playlists or live streams.
 
-## Features
-- X, Instagram Reels, Threads, and Facebook Reels downloads
-- 50 MB Telegram file limit
-- Required Instagram cookies support
-- Rate limiting per user
-- Parallel download limit
+Choose one standalone Compose file: cloud or local.
 
-## Environment variables
-- `TELEGRAM_BOT_TOKEN` (required)
-- `DOWNLOAD_DIR` (optional, default `downloads`)
-- `INSTAGRAM_COOKIES` (default `/app/cookies/instagram.txt`)
-- `THREADS_COOKIES` (default `/app/cookies/threads.txt`)
-- `ALLOWED_USER_IDS` (optional, comma-separated Telegram user IDs; empty means public access)
-- `MAX_FILE_SIZE` (optional, bytes, default `52428800`)
-- `MAX_PARALLEL_DOWNLOADS` (optional, default `3`)
-- `RATE_LIMIT_REQUESTS` (optional, default `5`)
-- `RATE_LIMIT_WINDOW` (optional, seconds, default `60`)
+## Cloud API (50 MB)
 
-## docker run
-```bash
-docker run -d \
-  --name tgvdbot \
-  --restart unless-stopped \
-  -e TELEGRAM_BOT_TOKEN=XXXX \
-  -e TZ=Europe/Moscow \
-  -v "$(pwd)/cookies:/app/cookies:ro" \
-  -v "$(pwd)/downloads:/app/downloads" \
-  gritsenko/tgvdbot
+Create `.env` next to `docker-compose.yaml`:
+
+```dotenv
+TELEGRAM_BOT_TOKEN=your_bot_token
 ```
 
-## Instagram setup (cookies)
-Instagram cookies are required for Stories and login-gated content.
-Public posts and Reels are tried without cookies first; configured cookies are used if authentication is required. Stories use configured cookies directly.
+Run `docker compose up -d`.
 
-1. Install browser extension `Get cookies.txt`.
-2. Log in to `instagram.com`.
-3. Export cookies for `instagram.com`.
-4. Save file to `cookies/instagram.txt`.
+**Optional:** Set `ALLOWED_USER_IDS=123456789,987654321` to allow only listed users in private chats.
+By default, anyone can request content accessible through the bot's cookies.
 
-## Threads setup (cookies)
-Login-gated Threads posts require cookies.
+## Cookies
 
-1. Install browser extension `Get cookies.txt`.
-2. Log in to `threads.com`.
-3. Export cookies for `threads.com`.
-4. Save file to `cookies/threads.txt`.
+Export in Netscape format from a dedicated account. Never commit cookies or `.env`.
 
-## docker-compose
-Use `docker-compose.yaml` and set `TELEGRAM_BOT_TOKEN` in your shell or `.env`.
+| Platform | File | Required for |
+|---|---|---|
+| Instagram | `cookies/instagram.txt` | Stories and login-gated posts |
+| Threads | `cookies/threads.txt` | Login-gated posts |
+| YouTube | `cookies/youtube.txt` | Sign-in prompts |
 
-## Account access and secrets
-Cookie files must use Netscape format with tab-separated fields. Invalid files are rejected without logging their contents.
-Cookies are mounted read-only; temporary copies use permissions `0600` and are removed after extraction.
+## Local Bot API (2000 MB)
 
-By default the bot is public. Users can request content accessible to the Instagram/Threads account represented by its cookies.
-To limit access, set `ALLOWED_USER_IDS=123456789,987654321`. When configured, downloads are allowed only for these users in private chats.
-For a public bot, use a separate social account without private subscriptions. Do not commit cookie files or `.env`.
+Create `.env` next to `docker-compose.local.yaml` using credentials from [my.telegram.org](https://my.telegram.org/apps):
 
-## Threads support
-Threads downloads use the `yt-dlp-threads` extractor plugin.
-It supports public video posts and share links. Login-gated posts require `cookies/threads.txt`.
+```dotenv
+TELEGRAM_BOT_TOKEN=your_bot_token
+TELEGRAM_API_ID=your_api_id
+TELEGRAM_API_HASH=your_api_hash
+```
 
-## Facebook support
-Public Facebook Reels and videos are supported, including `/reel/`, `/share/r/`, and `fb.watch` links.
-Private or login-gated videos are not supported; Facebook cookies are not configured.
+Run `docker compose -f docker-compose.local.yaml up -d`.
+
+Keep port 8081 private and mount downloads at `/app/downloads` in both containers.
+The bot logs download size and free disk space every 15 minutes.
+Check with `docker compose -f docker-compose.local.yaml logs tgvdbot | grep storage`.
+To check API storage separately, run `docker compose -f docker-compose.local.yaml exec telegram-bot-api du -sh /var/lib/telegram-bot-api`.

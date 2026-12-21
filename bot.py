@@ -8,16 +8,18 @@ import logging
 import os
 import re
 import struct
+import subprocess
 import sys
 import shutil
 import socket
 import tempfile
+import threading
 import time
 import traceback
 import urllib.request
 from collections import defaultdict
 from typing import Optional
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 from uuid import uuid4
 
 import yt_dlp
@@ -52,12 +54,24 @@ if not TELEGRAM_BOT_TOKEN:
     raise RuntimeError("TELEGRAM_BOT_TOKEN не задан")
 
 DOWNLOAD_DIR = os.getenv("DOWNLOAD_DIR", "downloads")
-MAX_FILE_SIZE = get_env_int("MAX_FILE_SIZE", 50 * 1024 * 1024)
+TELEGRAM_API_URL = os.getenv("TELEGRAM_API_URL", "").strip().rstrip("/")
+if TELEGRAM_API_URL:
+    endpoint = urlparse(TELEGRAM_API_URL)
+    if (endpoint.scheme not in {"http", "https"} or not endpoint.hostname
+            or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment
+            or endpoint.hostname == "api.telegram.org"):
+        raise RuntimeError("Некорректный адрес локального TELEGRAM_API_URL")
+API_LIMIT = (2000 if TELEGRAM_API_URL else 50) * 1024 * 1024
+MAX_FILE_SIZE = min(get_env_int("MAX_FILE_SIZE", API_LIMIT), API_LIMIT)
+if MAX_FILE_SIZE <= 0:
+    raise RuntimeError("MAX_FILE_SIZE должен быть положительным")
+SIZE_LIMIT_TEXT = f"{MAX_FILE_SIZE / 1024 / 1024:g} МБ"
 MAX_PARALLEL_DOWNLOADS = get_env_int("MAX_PARALLEL_DOWNLOADS", 3)
 RATE_LIMIT_REQUESTS = get_env_int("RATE_LIMIT_REQUESTS", 5)
 RATE_LIMIT_WINDOW = get_env_int("RATE_LIMIT_WINDOW", 60)
 INSTAGRAM_COOKIES = os.getenv("INSTAGRAM_COOKIES", "/app/cookies/instagram.txt")
 THREADS_COOKIES = os.getenv("THREADS_COOKIES", "/app/cookies/threads.txt")
+YOUTUBE_COOKIES = os.getenv("YOUTUBE_COOKIES", "/app/cookies/youtube.txt")
 try:
     ALLOWED_USER_IDS = {int(value.strip()) for value in os.getenv("ALLOWED_USER_IDS", "").split(",") if value.strip()}
     if any(value <= 0 for value in ALLOWED_USER_IDS):
@@ -154,6 +168,44 @@ logging.getLogger("yt_dlp").setLevel(logging.ERROR)
 
 DOWNLOAD_SEMAPHORE = asyncio.Semaphore(MAX_PARALLEL_DOWNLOADS)
 LAST_REQUESTS: dict[int, list[float]] = defaultdict(list)
+
+
+class SizeExceeded(Exception):
+    pass
+
+
+def check_space(directory, required=0):
+    if shutil.disk_usage(directory).free < required + 512 * 1024**2:
+        raise UserFacingError("Недостаточно свободного места на сервере.")
+
+
+def check_progress(progress):
+    if progress.get("status") != "downloading":
+        return
+    done = progress.get("downloaded_bytes") or 0
+    total = progress.get("total_bytes") or 0
+    if max(done, total) > MAX_FILE_SIZE:
+        raise SizeExceeded()
+    check_space(DOWNLOAD_DIR, max(0, total - done))
+
+
+def clean_downloads(prefix=None, keep=None):
+    cutoff = time.time() - 86400
+    with os.scandir(DOWNLOAD_DIR) as entries:
+        for entry in entries:
+            if not re.fullmatch(r"video_\d+_[0-9a-f]{32}_(?:a\d+|linked|fallback)\..+", entry.name):
+                continue
+            if prefix and not entry.name.startswith(prefix):
+                continue
+            try:
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                if keep and os.path.abspath(entry.path) == os.path.abspath(keep):
+                    continue
+                if prefix or entry.stat().st_mtime < cutoff:
+                    os.remove(entry.path)
+            except OSError as exc:
+                logger.warning("Download cleanup failed: %s", type(exc).__name__)
 
 
 class UserFacingError(Exception):
@@ -273,6 +325,8 @@ def parse_platform(url: str) -> Optional[str]:
         return None
 
     host = (parsed.hostname or "").lower()
+    if host in {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtu.be"}:
+        return "youtube"
     if host in INSTAGRAM_HOSTS:
         return "instagram"
     if host in THREADS_HOSTS:
@@ -298,6 +352,10 @@ def is_allowed(user_id: int) -> tuple[bool, Optional[int]]:
 
 def classify_download_error(exc: Exception, platform: str) -> Optional[UserFacingError]:
     message = str(exc)
+    if platform == "youtube":
+        if "sign in" in message.lower() or "login required" in message.lower():
+            return UserFacingError("YouTube требует входа. Проверьте cookies YouTube.")
+        return UserFacingError("Не удалось скачать видео YouTube. Проверьте доступность ролика.")
     if platform == "instagram":
         summary = safe_error_summary(exc)
         if any("category=" + category + " " in summary for category in (
@@ -525,13 +583,19 @@ def download_direct_url(url: str, filepath: str) -> str:
         },
     )
     with opener.open(request, timeout=30) as response, open(filepath, "wb") as file_obj:
+        length = response.headers.get("Content-Length", "")
+        total = int(length) if length.isdigit() else 0
+        if total > MAX_FILE_SIZE:
+            raise UserFacingError(f"Видео больше лимита Telegram ({SIZE_LIMIT_TEXT})")
+        check_space(DOWNLOAD_DIR, total)
         while True:
             chunk = response.read(1024 * 1024)
             if not chunk:
                 break
+            if file_obj.tell() + len(chunk) > MAX_FILE_SIZE:
+                raise UserFacingError(f"Видео больше лимита Telegram ({SIZE_LIMIT_TEXT})")
+            check_space(DOWNLOAD_DIR, len(chunk))
             file_obj.write(chunk)
-            if file_obj.tell() > MAX_FILE_SIZE:
-                raise UserFacingError("Видео больше лимита Telegram (50 МБ)")
     return filepath
 
 
@@ -551,9 +615,99 @@ def download_threads_fallback(url: str, filepath: str) -> Optional[str]:
 # =======================
 
 
+def youtube_url(url):
+    parsed = urlparse(url)
+    if parsed.hostname in {"youtu.be", "www.youtu.be"}:
+        code = parsed.path[1:].rstrip("/")
+    elif parsed.path == "/watch":
+        code = parse_qs(parsed.query).get("v", [""])[0]
+    elif parsed.path.startswith("/shorts/"):
+        code = parsed.path[8:].rstrip("/")
+    else:
+        code = ""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{11}", code):
+        raise UserFacingError("Пришли ссылку на одно видео YouTube или Shorts, не на плейлист или эфир.")
+    return f"https://www.youtube.com/watch?v={code}"
+
+
+def youtube_formats(context, limit):
+    formats = list(reversed(context["formats"]))
+    audio = next((item for item in formats if item.get("ext") == "m4a"
+                  and item.get("vcodec") == "none" and str(item.get("acodec")).startswith("mp4a")), None)
+    oversized = False
+    for level, lower in ((720, 480), (480, 360), (360, 0)):
+        if level > limit:
+            continue
+        for video in formats:
+            width, height = video.get("width") or 0, video.get("height") or 0
+            if not (lower < min(width, height) <= level and max(width, height) <= 1280):
+                continue
+            if video.get("ext") != "mp4" or not str(video.get("vcodec")).startswith("avc1"):
+                continue
+            if video.get("acodec") == "none" and audio:
+                tracks = [video, audio]
+            elif str(video.get("acodec")).startswith("mp4a"):
+                tracks = [video]
+            else:
+                continue
+            size = sum(track.get("filesize") or track.get("filesize_approx") or 0 for track in tracks)
+            if size > MAX_FILE_SIZE:
+                oversized = True
+                continue
+            check_space(DOWNLOAD_DIR, size * len(tracks))
+            if len(tracks) == 1:
+                yield video
+            else:
+                yield {
+                    "format_id": video["format_id"] + "+" + audio["format_id"],
+                    "ext": "mp4", "requested_formats": tracks,
+                    "protocol": video["protocol"] + "+" + audio["protocol"],
+                }
+            return
+    if oversized:
+        raise UserFacingError(f"Видео больше лимита Telegram ({SIZE_LIMIT_TEXT})")
+    raise UserFacingError("YouTube не предоставил совместимое видео со звуком до 720p.")
+
+
+def social_formats(context, skip):
+    formats = list(reversed(context["formats"]))
+    audio = [track for track in formats if track.get("vcodec") == "none"
+             and track.get("ext") in {"m4a", "mp4"} and track.get("acodec") != "none"
+             and not track.get("has_drm")]
+    if not audio:
+        formats.sort(key=lambda track: track.get("acodec") == "none")
+    oversized = False
+    for video in formats:
+        if video.get("ext") != "mp4" or video.get("vcodec") == "none" or video.get("has_drm"):
+            continue
+        separate = video.get("acodec") == "none"
+        for sound in (audio if separate and audio else [None]):
+            tracks = [video, sound] if sound else [video]
+            size = sum(track.get("filesize") or track.get("filesize_approx") or 0 for track in tracks)
+            if size > MAX_FILE_SIZE:
+                oversized = True
+                continue
+            if skip:
+                skip -= 1
+                break
+            check_space(DOWNLOAD_DIR, size * len(tracks))
+            if sound:
+                yield {
+                    "format_id": video["format_id"] + "+" + sound["format_id"],
+                    "ext": "mp4", "requested_formats": tracks,
+                    "protocol": video["protocol"] + "+" + sound["protocol"],
+                }
+            else:
+                yield video
+            return
+    if oversized:
+        raise UserFacingError(f"Видео больше лимита Telegram ({SIZE_LIMIT_TEXT})")
+
+
 def build_ydl_opts(outtmpl: str, platform: str, format_selector: str) -> dict:
     ydl_opts: dict = {
         "outtmpl": outtmpl,
+        "progress_hooks": [check_progress],
         "format": format_selector,
         "merge_output_format": "mp4",
         "noplaylist": True,
@@ -566,7 +720,14 @@ def build_ydl_opts(outtmpl: str, platform: str, format_selector: str) -> dict:
         ),
     }
 
+    if platform == "youtube":
+        ydl_opts.pop("user_agent")
+        ydl_opts.update(js_runtimes={"node": {}}, format=lambda ctx: youtube_formats(ctx, int(format_selector)))
+    elif format_selector.startswith("social:"):
+        skip = int(format_selector.split(":")[1])
+        ydl_opts["format"] = lambda ctx: social_formats(ctx, skip)
     cookies_path = {
+        "youtube": YOUTUBE_COOKIES,
         "instagram": INSTAGRAM_COOKIES,
         "threads": THREADS_COOKIES,
     }.get(platform)
@@ -646,7 +807,14 @@ def _download_with_format(url: str, outtmpl: str, platform: str, format_selector
             ydl_opts["logger"].add_secrets(secret_values)
             ydl_opts["cookiefile"] = cookie_copy
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            if platform == "instagram":
+            if platform == "youtube":
+                info = ydl.extract_info(url, download=False, process=False)
+                if info.get("is_live") or info.get("live_status") in {"is_live", "is_upcoming", "post_live"}:
+                    raise UserFacingError("Прямые трансляции YouTube не поддерживаются.")
+                if info.get("_type", "video") != "video" or info.get("id") != url.split("v=")[-1]:
+                    raise UserFacingError("Нужна ссылка на одно видео YouTube.")
+                info = ydl.process_ie_result(info, download=True)
+            elif platform == "instagram":
                 info = ydl.extract_info(url, download=False, process=False)
                 info = select_instagram_video(info)
                 if info is None:
@@ -657,24 +825,50 @@ def _download_with_format(url: str, outtmpl: str, platform: str, format_selector
             return info.get("_filename") or ydl.prepare_filename(info)
 
 
+def video_duration(path):
+    try:
+        output = subprocess.check_output(
+            ["ffprobe", "-v", "error", "-protocol_whitelist", "file",
+             "-show_entries", "format=duration", "-of", "csv=p=0", os.path.abspath(path)],
+            stderr=subprocess.DEVNULL, timeout=5,
+        )
+        return f"{float(output):.1f}"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "unknown"
+
+
 def download_video(url: str, user_id: int, platform: str) -> str:
+    os.makedirs(DOWNLOAD_DIR, exist_ok=True)
     unique_id = uuid4().hex
+    result = None
+    started = time.monotonic()
+    try:
+        result = download_attempts(url, user_id, platform, unique_id)
+        elapsed = time.monotonic() - started
+        logger.info("[user=%s] platform=%s size_mib=%.2f duration_s=%s download_s=%.2f",
+                    user_id, platform, os.path.getsize(result) / 1024**2, video_duration(result), elapsed)
+        return result
+    finally:
+        clean_downloads(f"video_{user_id}_{unique_id}_", result)
 
-    logger.info("[user=%s] download start platform=%s url=%s", user_id, platform, url)
 
-    format_attempts = [
-        (
-            f"best[ext=mp4][filesize<={MAX_FILE_SIZE}]"
-            f"/best[ext=mp4][filesize_approx<={MAX_FILE_SIZE}]"
-            f"/best[filesize<={MAX_FILE_SIZE}]"
-            f"/best[filesize_approx<={MAX_FILE_SIZE}]"
-            "/best[ext=mp4]"
-        ),
-        "best[height<=1080][ext=mp4]/best[height<=1080]",
-        "best[height<=720][ext=mp4]/best[height<=720]",
-        "best[height<=540][ext=mp4]/best[height<=540]",
-    ]
+def log_video_url(url):
+    parsed = urlparse(url)
+    return f"{parsed.scheme}://{parsed.hostname}{parsed.path}"
 
+
+def download_attempts(url: str, user_id: int, platform: str, unique_id: str) -> str:
+    if platform == "youtube":
+        url = youtube_url(url)
+        video_url = "https://youtu.be/" + url.split("v=")[-1]
+    else:
+        video_url = log_video_url(url)
+    logger.info("[user=%s] download start platform=%s url=%s", user_id, platform, video_url)
+
+    format_attempts = [f"social:{index}" for index in range(4)]
+
+    if platform == "youtube":
+        format_attempts = ["720", "480", "360"]
     last_error: Optional[Exception] = None
     oversize_detected = False
     nested_post_url: Optional[str] = None
@@ -683,6 +877,7 @@ def download_video(url: str, user_id: int, platform: str) -> str:
         outtmpl = f"{DOWNLOAD_DIR}/video_{user_id}_{unique_id}_a{attempt_index}.%(ext)s"
         filepath: Optional[str] = None
         attempt_url = nested_post_url or url
+        check_space(DOWNLOAD_DIR)
 
         try:
             attempt_platform = parse_platform(attempt_url) or platform
@@ -700,6 +895,10 @@ def download_video(url: str, user_id: int, platform: str) -> str:
 
             oversize_detected = True
             os.remove(filepath)
+        except SizeExceeded:
+            oversize_detected = True
+            clean_downloads(f"video_{user_id}_{unique_id}_a{attempt_index}.")
+            continue
         except UserFacingError:
             raise
         except Exception as exc:
@@ -721,7 +920,7 @@ def download_video(url: str, user_id: int, platform: str) -> str:
 
                 if nested_media and nested_media[0] == "post":
                     nested_post_url = nested_media[1]
-                    logger.info("[user=%s] threads nested post found: %s", user_id, nested_post_url)
+                    logger.info("[user=%s] threads nested post found: %s", user_id, log_video_url(nested_post_url))
                     try:
                         filepath = download_with_format(
                             nested_post_url,
@@ -742,6 +941,12 @@ def download_video(url: str, user_id: int, platform: str) -> str:
                         oversize_detected = True
                         os.remove(filepath)
                         continue
+                    except SizeExceeded:
+                        oversize_detected = True
+                        clean_downloads(f"video_{user_id}_{unique_id}_a{attempt_index}.")
+                        continue
+                    except UserFacingError:
+                        raise
                     except Exception as quoted_exc:
                         exc = quoted_exc
                 elif nested_media and nested_media[0] == "video":
@@ -794,9 +999,11 @@ def download_video(url: str, user_id: int, platform: str) -> str:
 
             last_error = exc
             logger.info("[user=%s] attempt=%s failed: %s", user_id, attempt_index, safe_error_summary(exc))
+            if platform != "youtube":
+                break
 
     if oversize_detected:
-        raise UserFacingError("Видео больше лимита Telegram (50 МБ)")
+        raise UserFacingError(f"Видео больше лимита Telegram ({SIZE_LIMIT_TEXT})")
 
     if last_error is not None:
         logger.info("[user=%s] all attempts failed: %s", user_id, safe_error_summary(last_error))
@@ -816,8 +1023,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     await update.message.reply_text(
-        "Пришли ссылку на X (Twitter), Instagram Reel, Threads или Facebook Reel, пришлю видео.\n"
-        "Видео больше 50 МБ не поддерживаются."
+        "Пришли ссылку на YouTube (включая Shorts), X, Instagram, Threads или Facebook.\n"
+        f"Видео больше {SIZE_LIMIT_TEXT} не поддерживаются."
     )
 
 
@@ -953,8 +1160,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if dimensions:
             video_options.update(width=dimensions[0], height=dimensions[1])
             logger.info("[user=%s] sending video dimensions=%sx%s", user_id, *dimensions)
-        with open(filepath, "rb") as file_obj:
-            await update.message.reply_video(file_obj, **video_options)
+        if TELEGRAM_API_URL:
+            await update.message.reply_video(os.path.abspath(filepath), read_timeout=1800, **video_options)
+        else:
+            with open(filepath, "rb") as file_obj:
+                await update.message.reply_video(file_obj, **video_options)
 
         logger.info("[user=%s] sent", user_id)
 
@@ -982,14 +1192,44 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # =======================
 
 
+def log_storage():
+    free = shutil.disk_usage(DOWNLOAD_DIR).free // 1024**2
+    used = 0
+    with os.scandir(DOWNLOAD_DIR) as entries:
+        for entry in entries:
+            try:
+                if entry.is_file(follow_symlinks=False):
+                    used += entry.stat(follow_symlinks=False).st_size
+            except FileNotFoundError:
+                continue
+    level = logging.WARNING if free < 2048 or used >= 10 * 1024**3 else logging.INFO
+    logger.log(level, "storage downloads used_mib=%d free_mib=%d", used // 1024**2, free)
+
+
+def monitor_storage():
+    while True:
+        try:
+            log_storage()
+        except OSError as exc:
+            logger.warning("storage check failed: %s", type(exc).__name__)
+        time.sleep(900)
+
+
 def main():
+    clean_downloads()
     logger.info("Bot started")
 
-    app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).build()
+    builder = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN)
+    if TELEGRAM_API_URL:
+        builder.base_url(f"{TELEGRAM_API_URL}/bot").base_file_url(
+            f"{TELEGRAM_API_URL}/file/bot"
+        ).local_mode(True)
+    app = builder.build()
     app.add_error_handler(on_telegram_error)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
+    threading.Thread(target=monitor_storage, daemon=True, name="storage").start()
     app.run_polling(drop_pending_updates=True)
 
 

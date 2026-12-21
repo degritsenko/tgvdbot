@@ -1,19 +1,13 @@
 services:
   tgvdbot:
-    image: gritsenko/tgvdbot
+    image: gritsenko/tgvdbot:latest
     container_name: tgvdbot
     restart: unless-stopped
 
     environment:
       TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN}"
       TZ: "${TZ:-Europe/Moscow}"
-      INSTAGRAM_COOKIES: "/app/cookies/instagram.txt"
-      THREADS_COOKIES: "/app/cookies/threads.txt"
       ALLOWED_USER_IDS: "${ALLOWED_USER_IDS:-}"
-      MAX_PARALLEL_DOWNLOADS: "3"
-      RATE_LIMIT_REQUESTS: "5"
-      RATE_LIMIT_WINDOW: "60"
-      MAX_FILE_SIZE: "52428800"
 
     volumes:
       - ./cookies:/app/cookies:ro
