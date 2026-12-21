@@ -10,14 +10,14 @@ from unittest.mock import patch
 
 class PlatformParsingTest(unittest.TestCase):
     def test_facebook_uses_accepted_user_agent_without_instagram_cookies(self):
-        options = self.bot.build_ydl_opts("video.%(ext)s", "facebook", "best")
+        options = self.downloader.build_ydl_opts("video.%(ext)s", "facebook", "best")
         self.assertEqual(options["user_agent"], "Mozilla/5.0")
         self.assertNotIn("cookiefile", options)
 
     def test_facebook_unavailable_video_stops_after_first_attempt(self):
-        with patch.object(self.bot, "download_with_format", side_effect=Exception("[facebook] Cannot parse data")) as download:
-            with self.assertRaisesRegex(self.bot.UserFacingError, "Не удалось получить видео Facebook"):
-                self.bot.download_video("https://www.facebook.com/reel/123", 1, "facebook")
+        with patch.object(self.downloader, "download_with_format", side_effect=Exception("[facebook] Cannot parse data")) as download:
+            with self.assertRaisesRegex(self.utils.UserFacingError, "Не удалось получить видео Facebook"):
+                self.downloader.download_video("https://www.facebook.com/reel/123", 1, "facebook")
         download.assert_called_once()
 
     def test_parses_facebook_reels_and_share_links(self):
@@ -28,8 +28,8 @@ class PlatformParsingTest(unittest.TestCase):
             "https://fb.watch/example/",
         ):
             with self.subTest(url=url):
-                self.assertEqual(self.bot.parse_platform(url), "facebook")
-        self.assertIsNone(self.bot.parse_platform("https://www.facebook.com.evil.example/reel/123"))
+                self.assertEqual(self.utils.parse_platform(url), "facebook")
+        self.assertIsNone(self.utils.parse_platform("https://www.facebook.com.evil.example/reel/123"))
 
     def test_facebook_share_redirect_is_downloaded_as_original_reel(self):
         from unittest.mock import MagicMock
@@ -41,9 +41,9 @@ class PlatformParsingTest(unittest.TestCase):
         downloader = MagicMock()
         downloader.__enter__.return_value = downloader
         downloader.extract_info.return_value = {"_filename": "facebook.mp4"}
-        with patch.object(self.bot.urllib.request, "urlopen", return_value=response), \
-                patch.object(self.bot.yt_dlp, "YoutubeDL", return_value=downloader):
-            self.assertEqual(self.bot.download_with_format(source, "video.%(ext)s", "facebook", "best"), "facebook.mp4")
+        with patch.object(self.downloader.urllib.request, "urlopen", return_value=response), \
+                patch.object(self.downloader.yt_dlp, "YoutubeDL", return_value=downloader):
+            self.assertEqual(self.downloader.download_with_format(source, "video.%(ext)s", "facebook", "best"), "facebook.mp4")
         downloader.extract_info.assert_called_once_with(reel, download=True)
 
     def test_facebook_login_redirect_returns_friendly_error(self):
@@ -51,9 +51,9 @@ class PlatformParsingTest(unittest.TestCase):
         response = MagicMock()
         response.__enter__.return_value = response
         response.geturl.return_value = "https://www.facebook.com/login/?next=reel"
-        with patch.object(self.bot.urllib.request, "urlopen", return_value=response):
-            with self.assertRaises(self.bot.UserFacingError):
-                self.bot.resolve_facebook_url("https://www.facebook.com/share/r/example/")
+        with patch.object(self.downloader.urllib.request, "urlopen", return_value=response):
+            with self.assertRaises(self.utils.UserFacingError):
+                self.downloader.resolve_facebook_url("https://www.facebook.com/share/r/example/")
 
     def test_x_photo_post_returns_explanation_without_retry_or_traceback(self):
         import asyncio
@@ -67,7 +67,7 @@ class PlatformParsingTest(unittest.TestCase):
         update = types.SimpleNamespace(message=message, effective_user=types.SimpleNamespace(id=1))
         error = Exception("ERROR: [twitter] 2103482956358750692: No video could be found in this tweet")
         with patch.object(self.bot, "is_allowed", return_value=(True, None)), \
-                patch.object(self.bot, "download_with_format", side_effect=error) as download, \
+                patch.object(self.downloader, "download_with_format", side_effect=error) as download, \
                 patch.object(self.bot.logger, "exception") as unexpected:
             asyncio.run(self.bot.handle_message(update, None))
         download.assert_called_once()
@@ -78,23 +78,23 @@ class PlatformParsingTest(unittest.TestCase):
         self.assertIn("доступ к видео ограничен", status.edit_text.call_args.args[0])
 
     def test_x_other_errors_are_not_classified_as_missing_video(self):
-        self.assertIsNone(self.bot.classify_download_error(Exception("HTTP Error 403"), "x"))
+        self.assertIsNone(self.downloader.classify_download_error(Exception("HTTP Error 403"), "x"))
 
     def test_instagram_single_photo_stops_after_one_attempt(self):
         from unittest.mock import MagicMock
         downloader = MagicMock()
         downloader.extract_info.return_value = {"id": "DeleSi1NwWH", "formats": []}
         downloader.__enter__.return_value = downloader
-        with patch.object(self.bot.yt_dlp, "YoutubeDL", return_value=downloader):
-            with self.assertRaisesRegex(self.bot.UserFacingError, "нет доступного видео"):
-                self.bot.download_video("https://www.instagram.com/p/DeleSi1NwWH/", 1, "instagram")
+        with patch.object(self.downloader.yt_dlp, "YoutubeDL", return_value=downloader):
+            with self.assertRaisesRegex(self.utils.UserFacingError, "нет доступного видео"):
+                self.downloader.download_video("https://www.instagram.com/p/DeleSi1NwWH/", 1, "instagram")
         downloader.extract_info.assert_called_once()
         downloader.process_ie_result.assert_not_called()
 
     def test_instagram_no_formats_extraction_error_stops_after_one_attempt(self):
-        with patch.object(self.bot, "download_with_format", side_effect=Exception("[Instagram] DeleSi1NwWH: No video formats found!")) as download:
-            with self.assertRaisesRegex(self.bot.UserFacingError, "нет доступного видео"):
-                self.bot.download_video("https://www.instagram.com/p/DeleSi1NwWH/", 1, "instagram")
+        with patch.object(self.downloader, "download_with_format", side_effect=Exception("[Instagram] DeleSi1NwWH: No video formats found!")) as download:
+            with self.assertRaisesRegex(self.utils.UserFacingError, "нет доступного видео"):
+                self.downloader.download_video("https://www.instagram.com/p/DeleSi1NwWH/", 1, "instagram")
         download.assert_called_once()
 
     def test_instagram_single_video_still_downloads(self):
@@ -104,8 +104,8 @@ class PlatformParsingTest(unittest.TestCase):
         downloader.extract_info.return_value = video
         downloader.process_ie_result.return_value = {"_filename": "reel.mp4"}
         downloader.__enter__.return_value = downloader
-        with patch.object(self.bot.yt_dlp, "YoutubeDL", return_value=downloader):
-            self.assertEqual(self.bot.download_with_format("https://www.instagram.com/reel/reel/", "video.%(ext)s", "instagram", "best"), "reel.mp4")
+        with patch.object(self.downloader.yt_dlp, "YoutubeDL", return_value=downloader):
+            self.assertEqual(self.downloader.download_with_format("https://www.instagram.com/reel/reel/", "video.%(ext)s", "instagram", "best"), "reel.mp4")
         downloader.process_ie_result.assert_called_once_with(video, download=True)
 
     def test_instagram_album_download_skips_photo_before_video(self):
@@ -116,8 +116,8 @@ class PlatformParsingTest(unittest.TestCase):
         downloader.extract_info.return_value = {"_type": "playlist", "entries": iter([photo, video])}
         downloader.process_ie_result.return_value = {"_filename": "selected.mp4"}
         downloader.__enter__.return_value = downloader
-        with patch.object(self.bot.yt_dlp, "YoutubeDL", return_value=downloader):
-            result = self.bot.download_with_format("https://www.instagram.com/p/Dey7ryRm7Cp/?img_index=2", "video.%(ext)s", "instagram", "best")
+        with patch.object(self.downloader.yt_dlp, "YoutubeDL", return_value=downloader):
+            result = self.downloader.download_with_format("https://www.instagram.com/p/Dey7ryRm7Cp/?img_index=2", "video.%(ext)s", "instagram", "best")
         self.assertEqual(result, "selected.mp4")
         downloader.extract_info.assert_called_once_with("https://www.instagram.com/p/Dey7ryRm7Cp/?img_index=2", download=False, process=False)
         downloader.process_ie_result.assert_called_once_with(video, download=True)
@@ -127,9 +127,9 @@ class PlatformParsingTest(unittest.TestCase):
         downloader = MagicMock()
         downloader.extract_info.return_value = {"_type": "playlist", "entries": [{"formats": []}]}
         downloader.__enter__.return_value = downloader
-        with patch.object(self.bot.yt_dlp, "YoutubeDL", return_value=downloader):
-            with self.assertRaisesRegex(self.bot.UserFacingError, "нет доступного видео"):
-                self.bot.download_video("https://www.instagram.com/p/photos/", 1, "instagram")
+        with patch.object(self.downloader.yt_dlp, "YoutubeDL", return_value=downloader):
+            with self.assertRaisesRegex(self.utils.UserFacingError, "нет доступного видео"):
+                self.downloader.download_video("https://www.instagram.com/p/photos/", 1, "instagram")
         downloader.extract_info.assert_called_once()
         downloader.process_ie_result.assert_not_called()
 
@@ -137,7 +137,7 @@ class PlatformParsingTest(unittest.TestCase):
         image = {"formats": [{"url": "https://cdn.example/image.jpg", "ext": "jpg"}]}
         audio = {"formats": [{"url": "https://cdn.example/audio.m4a", "vcodec": "none"}]}
         video = {"formats": [{"url": "https://cdn.example/video.mp4", "ext": "mp4"}]}
-        self.assertIs(self.bot.select_instagram_video({"_type": "playlist", "entries": [image, audio, video]}), video)
+        self.assertIs(self.downloader.select_instagram_video({"_type": "playlist", "entries": [image, audio, video]}), video)
 
     def test_telegram_network_errors_are_logged_without_traceback(self):
         import asyncio
@@ -175,7 +175,7 @@ class PlatformParsingTest(unittest.TestCase):
         )
         update = types.SimpleNamespace(message=message, effective_user=types.SimpleNamespace(id=1))
         with patch.object(self.bot, "is_allowed", return_value=(True, None)), \
-                patch.object(self.bot, "download_video") as download:
+                patch.object(self.downloader, "download_video") as download:
             asyncio.run(self.bot.handle_message(update, None))
         download.assert_not_called()
         message.reply_text.assert_awaited_once()
@@ -199,7 +199,7 @@ class PlatformParsingTest(unittest.TestCase):
                     "recommendation": {"code": "other", "video_versions": [{"url": "https://scontent.cdninstagram.com/wrong.mp4"}]},
                     "target": target,
                 }) + '</script>'
-                self.assertEqual(self.bot.extract_threads_nested_media(page, "DeMGdUOG06Y"), ("video", "https://scontent.cdninstagram.com/target.mp4"))
+                self.assertEqual(self.threads.extract_threads_nested_media(page, "DeMGdUOG06Y"), ("video", "https://scontent.cdninstagram.com/target.mp4"))
 
     def test_mp4_dimensions_read_video_track_and_rotation(self):
         def box(kind, payload):
@@ -217,13 +217,13 @@ class PlatformParsingTest(unittest.TestCase):
                 with tempfile.NamedTemporaryFile() as file_obj:
                     file_obj.write(box(b"mdat", b"not metadata") + box(b"moov", audio + video))
                     file_obj.flush()
-                    self.assertEqual(self.bot.read_mp4_dimensions(file_obj.name), (1280, 720) if rotated else (720, 1280))
+                    self.assertEqual(self.utils.read_mp4_dimensions(file_obj.name), (1280, 720) if rotated else (720, 1280))
 
     def test_mp4_dimensions_ignore_invalid_file(self):
         with tempfile.NamedTemporaryFile() as file_obj:
             file_obj.write(b"invalid file")
             file_obj.flush()
-            self.assertIsNone(self.bot.read_mp4_dimensions(file_obj.name))
+            self.assertIsNone(self.utils.read_mp4_dimensions(file_obj.name))
 
     def test_nested_instagram_post_uses_instagram_downloader(self):
         import json
@@ -235,7 +235,7 @@ class PlatformParsingTest(unittest.TestCase):
                 "link_preview_attachment": {"url": instagram},
             },
         }) + '</script>'
-        self.assertEqual(self.bot.extract_threads_nested_media(page, "DeDrUjZn6j3"), ("post", instagram))
+        self.assertEqual(self.threads.extract_threads_nested_media(page, "DeDrUjZn6j3"), ("post", instagram))
         with tempfile.TemporaryDirectory() as directory:
             downloaded = os.path.join(directory, "video.mp4")
             with open(downloaded, "wb") as file_obj:
@@ -246,18 +246,18 @@ class PlatformParsingTest(unittest.TestCase):
                 self.assertEqual(url, instagram)
                 self.assertEqual(platform, "instagram")
                 return downloaded
-            with patch.object(self.bot, "download_with_format", side_effect=download), \
-                    patch.object(self.bot, "resolve_threads_nested_media", return_value=("post", instagram)):
-                self.assertEqual(self.bot.download_video(source, 1, "threads"), downloaded)
+            with patch.object(self.downloader, "download_with_format", side_effect=download), \
+                    patch.object(self.threads, "resolve_threads_nested_media", return_value=("post", instagram)):
+                self.assertEqual(self.downloader.download_video(source, 1, "threads"), downloaded)
 
     def test_nested_media_retries_login_shell_with_crawler(self):
         with tempfile.NamedTemporaryFile() as cookie_file:
-            with patch.object(self.bot, "THREADS_COOKIES", cookie_file.name), \
-                    patch.object(self.bot, "fetch_threads_page", side_effect=[
+            with patch.object(self.config, "THREADS_COOKIES", cookie_file.name), \
+                    patch.object(self.threads, "fetch_threads_page", side_effect=[
                         ("https://www.threads.com/login", "login shell"),
                         ("https://www.threads.com/@example/post/DeDrUjZn6j3", '<script type="application/json">{"code":"DeDrUjZn6j3","text_post_app_info":{"linked_inline_media":{"video_versions":[{"url":"https://scontent.cdninstagram.com/video.mp4"}]}}}</script>'),
                     ]) as fetch:
-                self.assertEqual(self.bot.resolve_threads_nested_media("https://www.threads.com/share/example/"), ("video", "https://scontent.cdninstagram.com/video.mp4"))
+                self.assertEqual(self.threads.resolve_threads_nested_media("https://www.threads.com/share/example/"), ("video", "https://scontent.cdninstagram.com/video.mp4"))
                 self.assertTrue(fetch.call_args.kwargs["crawler"])
 
     def test_threads_page_request_sends_session_cookie_without_changing_source(self):
@@ -287,25 +287,25 @@ class PlatformParsingTest(unittest.TestCase):
                         self.assertNotIn("Googlebot", request.get_header("User-agent"))
                         return Response()
                 return Opener()
-            with patch.object(self.bot, "THREADS_COOKIES", source), \
-                    patch.object(self.bot.urllib.request, "build_opener", side_effect=create_opener):
-                self.assertEqual(self.bot.fetch_threads_page("https://www.threads.com/share/example/")[1], "post HTML")
+            with patch.object(self.config, "THREADS_COOKIES", source), \
+                    patch.object(self.threads.urllib.request, "build_opener", side_effect=create_opener):
+                self.assertEqual(self.threads.fetch_threads_page("https://www.threads.com/share/example/")[1], "post HTML")
             with open(source) as file_obj:
                 self.assertEqual(file_obj.read(), cookie_data)
 
     def test_html_fallback_rate_limit_reports_server_limit(self):
-        with patch.object(self.bot, "download_with_format", side_effect=Exception("has no downloadable video")), \
-                patch.object(self.bot, "resolve_threads_nested_media", return_value=None), \
-                patch.object(self.bot, "download_threads_fallback", side_effect=Exception("HTTP Error 429: Too Many Requests")):
-            with self.assertRaisesRegex(self.bot.UserFacingError, "Threads временно ограничил"):
-                self.bot.download_video("https://www.threads.com/share/_ok8MnZNB/", 1, "threads")
+        with patch.object(self.downloader, "download_with_format", side_effect=Exception("has no downloadable video")), \
+                patch.object(self.threads, "resolve_threads_nested_media", return_value=None), \
+                patch.object(self.threads, "download_threads_fallback", side_effect=Exception("HTTP Error 429: Too Many Requests")):
+            with self.assertRaisesRegex(self.utils.UserFacingError, "Threads временно ограничил"):
+                self.downloader.download_video("https://www.threads.com/share/_ok8MnZNB/", 1, "threads")
 
     def test_nested_lookup_rate_limit_stops_without_fallback(self):
-        with patch.object(self.bot, "download_with_format", side_effect=Exception("has no downloadable video")), \
-                patch.object(self.bot, "resolve_threads_nested_media", side_effect=Exception("HTTP Error 429: Too Many Requests")), \
-                patch.object(self.bot, "download_threads_fallback") as fallback:
-            with self.assertRaisesRegex(self.bot.UserFacingError, "Threads временно ограничил"):
-                self.bot.download_video("https://www.threads.com/share/_ok8MnZNB/", 1, "threads")
+        with patch.object(self.downloader, "download_with_format", side_effect=Exception("has no downloadable video")), \
+                patch.object(self.threads, "resolve_threads_nested_media", side_effect=Exception("HTTP Error 429: Too Many Requests")), \
+                patch.object(self.threads, "download_threads_fallback") as fallback:
+            with self.assertRaisesRegex(self.utils.UserFacingError, "Threads временно ограничил"):
+                self.downloader.download_video("https://www.threads.com/share/_ok8MnZNB/", 1, "threads")
             fallback.assert_not_called()
 
     def test_download_preserves_original_cookies_when_ydl_saves(self):
@@ -325,9 +325,9 @@ class PlatformParsingTest(unittest.TestCase):
             source = os.path.join(directory, "threads.txt")
             with open(source, "wb") as file_obj:
                 file_obj.write(original)
-            with patch.object(self.bot, "THREADS_COOKIES", source), \
-                    patch.object(self.bot.yt_dlp, "YoutubeDL", SavingDownloader):
-                result = self.bot.download_with_format("https://www.threads.com/share/example/", "video.%(ext)s", "threads", "best")
+            with patch.object(self.config, "THREADS_COOKIES", source), \
+                    patch.object(self.downloader.yt_dlp, "YoutubeDL", SavingDownloader):
+                result = self.downloader.download_with_format("https://www.threads.com/share/example/", "video.%(ext)s", "threads", "best")
             with open(source, "rb") as file_obj:
                 self.assertEqual(file_obj.read(), original)
             self.assertEqual(result, "video.mp4")
@@ -338,6 +338,10 @@ class PlatformParsingTest(unittest.TestCase):
         os.environ.setdefault("DOWNLOAD_DIR", "/tmp/tgvdbot-tests")
         cls._install_dependency_stubs()
         cls.bot = importlib.import_module("bot")
+        cls.config = importlib.import_module("config")
+        cls.downloader = importlib.import_module("downloader")
+        cls.threads = importlib.import_module("threads")
+        cls.utils = importlib.import_module("utils")
 
     @staticmethod
     def _install_dependency_stubs():
@@ -373,7 +377,7 @@ class PlatformParsingTest(unittest.TestCase):
 
     def test_parses_threads_share_urls(self):
         self.assertEqual(
-            self.bot.parse_platform("https://www.threads.com/share/BBZwkPWZ5c/"),
+            self.utils.parse_platform("https://www.threads.com/share/BBZwkPWZ5c/"),
             "threads",
         )
 
@@ -384,7 +388,7 @@ class PlatformParsingTest(unittest.TestCase):
         )
 
         self.assertEqual(
-            self.bot.extract_url(text),
+            self.utils.extract_url(text),
             "https://www.threads.com/share/BBZwkPWZ5c/",
         )
 
@@ -394,10 +398,10 @@ class PlatformParsingTest(unittest.TestCase):
             "(https://www.instagram.com/reel/DUtBRu1jUiA/)"
         )
 
-        url = self.bot.extract_url(text)
+        url = self.utils.extract_url(text)
 
         self.assertEqual(url, "https://www.instagram.com/reel/DUtBRu1jUiA/")
-        self.assertEqual(self.bot.parse_platform(url), "instagram")
+        self.assertEqual(self.utils.parse_platform(url), "instagram")
 
     def test_parses_existing_supported_platforms(self):
         cases = {
@@ -407,7 +411,7 @@ class PlatformParsingTest(unittest.TestCase):
 
         for url, platform in cases.items():
             with self.subTest(url=url):
-                self.assertEqual(self.bot.parse_platform(url), platform)
+                self.assertEqual(self.utils.parse_platform(url), platform)
 
     def test_classifies_threads_posts_without_downloadable_video_as_user_error(self):
         error = Exception(
@@ -415,19 +419,19 @@ class PlatformParsingTest(unittest.TestCase):
             "(text-only or unsupported)"
         )
 
-        result = self.bot.classify_download_error(error, "threads")
+        result = self.downloader.classify_download_error(error, "threads")
 
-        self.assertIsInstance(result, self.bot.UserFacingError)
+        self.assertIsInstance(result, self.utils.UserFacingError)
         self.assertEqual(str(result), "В этом Threads-посте нет видео для скачивания.")
 
     def test_builds_ydl_options_with_threads_cookies(self):
-        original_threads_cookies = self.bot.THREADS_COOKIES
+        original_threads_cookies = self.config.THREADS_COOKIES
         with tempfile.NamedTemporaryFile() as cookies_file:
-            self.bot.THREADS_COOKIES = cookies_file.name
+            self.config.THREADS_COOKIES = cookies_file.name
             try:
-                options = self.bot.build_ydl_opts("video.%(ext)s", "threads", "best")
+                options = self.downloader.build_ydl_opts("video.%(ext)s", "threads", "best")
             finally:
-                self.bot.THREADS_COOKIES = original_threads_cookies
+                self.config.THREADS_COOKIES = original_threads_cookies
 
         self.assertEqual(options["cookiefile"], cookies_file.name)
 
@@ -438,7 +442,7 @@ class PlatformParsingTest(unittest.TestCase):
         )
 
         self.assertEqual(
-            self.bot.extract_threads_video_candidates(html),
+            self.threads.extract_threads_video_candidates(html),
             ["https://scontent-fra5-1.cdninstagram.com/video.mp4?efg=1&token=abc"],
         )
 
@@ -449,14 +453,14 @@ class PlatformParsingTest(unittest.TestCase):
         )
 
         self.assertEqual(
-            self.bot.extract_threads_video_candidates(html),
+            self.threads.extract_threads_video_candidates(html),
             ["https://scontent-fra5-1.cdninstagram.com/video.mp4?token=abc"],
         )
 
     def test_ignores_threads_static_asset_mp4_candidates(self):
         html = '{"uri":"https://static.cdninstagram.com/rsrc.php/y_/r/i8Ek3A1myhR.mp4"}'
 
-        self.assertEqual(self.bot.extract_threads_video_candidates(html), [])
+        self.assertEqual(self.threads.extract_threads_video_candidates(html), [])
 
     def test_extracts_quoted_permalink_only_from_target_threads_post(self):
         page = """
@@ -488,7 +492,7 @@ class PlatformParsingTest(unittest.TestCase):
         """
 
         self.assertEqual(
-            self.bot.extract_threads_nested_media(page, "Ddrd3bJFpAI"),
+            self.threads.extract_threads_nested_media(page, "Ddrd3bJFpAI"),
             ("post", "https://www.threads.com/@larkingrimm/post/DdpSTL-miG4"),
         )
 
@@ -521,16 +525,16 @@ class PlatformParsingTest(unittest.TestCase):
         """
 
         self.assertEqual(
-            self.bot.extract_threads_nested_media(page, "DdpQFzxEsAC"),
+            self.threads.extract_threads_nested_media(page, "DdpQFzxEsAC"),
             ("video", "https://scontent-fra3-2.cdninstagram.com/target.mp4?token=target"),
         )
 
     def test_download_video_uses_threads_fallback_for_no_video_error(self):
-        original_download = self.bot.download_with_format
-        original_fallback = self.bot.download_threads_fallback
-        original_resolver = self.bot.resolve_threads_nested_media
+        original_download = self.downloader.download_with_format
+        original_fallback = self.threads.download_threads_fallback
+        original_resolver = self.threads.resolve_threads_nested_media
         with tempfile.TemporaryDirectory() as tmpdir:
-            self.bot.DOWNLOAD_DIR = tmpdir
+            self.enterContext(patch.object(self.config, "DOWNLOAD_DIR", tmpdir))
             fallback_file = os.path.join(tmpdir, "fallback.mp4")
 
             def fail_download(*args, **kwargs):
@@ -545,28 +549,28 @@ class PlatformParsingTest(unittest.TestCase):
                     file_obj.write(b"video")
                 return fallback_file
 
-            self.bot.download_with_format = fail_download
-            self.bot.download_threads_fallback = fallback
-            self.bot.resolve_threads_nested_media = lambda url: None
+            self.downloader.download_with_format = fail_download
+            self.threads.download_threads_fallback = fallback
+            self.threads.resolve_threads_nested_media = lambda url: None
             try:
-                result = self.bot.download_video("https://www.threads.com/share/BAUfwPpG0q/", 1, "threads")
+                result = self.downloader.download_video("https://www.threads.com/share/BAUfwPpG0q/", 1, "threads")
             finally:
-                self.bot.download_with_format = original_download
-                self.bot.download_threads_fallback = original_fallback
-                self.bot.resolve_threads_nested_media = original_resolver
+                self.downloader.download_with_format = original_download
+                self.threads.download_threads_fallback = original_fallback
+                self.threads.resolve_threads_nested_media = original_resolver
 
         self.assertEqual(result, fallback_file)
 
     def test_download_video_retries_quoted_threads_post(self):
-        original_download = self.bot.download_with_format
-        original_fallback = self.bot.download_threads_fallback
-        original_resolver = self.bot.resolve_threads_nested_media
+        original_download = self.downloader.download_with_format
+        original_fallback = self.threads.download_threads_fallback
+        original_resolver = self.threads.resolve_threads_nested_media
         source_url = "https://www.threads.com/share/BAXFw0Tp7U/"
         quoted_url = "https://www.threads.com/@larkingrimm/post/DdpSTL-miG4"
         calls = []
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            self.bot.DOWNLOAD_DIR = tmpdir
+            self.enterContext(patch.object(self.config, "DOWNLOAD_DIR", tmpdir))
             downloaded_file = os.path.join(tmpdir, "quoted.mp4")
 
             def download(url, *args, **kwargs):
@@ -584,29 +588,29 @@ class PlatformParsingTest(unittest.TestCase):
             def fallback(*args, **kwargs):
                 raise AssertionError("direct fallback must not run for a quoted video")
 
-            self.bot.download_with_format = download
-            self.bot.download_threads_fallback = fallback
-            self.bot.resolve_threads_nested_media = lambda url: ("post", quoted_url)
+            self.downloader.download_with_format = download
+            self.threads.download_threads_fallback = fallback
+            self.threads.resolve_threads_nested_media = lambda url: ("post", quoted_url)
             try:
-                result = self.bot.download_video(source_url, 1, "threads")
+                result = self.downloader.download_video(source_url, 1, "threads")
             finally:
-                self.bot.download_with_format = original_download
-                self.bot.download_threads_fallback = original_fallback
-                self.bot.resolve_threads_nested_media = original_resolver
+                self.downloader.download_with_format = original_download
+                self.threads.download_threads_fallback = original_fallback
+                self.threads.resolve_threads_nested_media = original_resolver
 
         self.assertEqual(result, downloaded_file)
         self.assertEqual(calls, [source_url, quoted_url])
 
     def test_download_video_uses_linked_inline_threads_video(self):
-        original_download = self.bot.download_with_format
-        original_direct_download = self.bot.download_direct_url
-        original_fallback = self.bot.download_threads_fallback
-        original_resolver = self.bot.resolve_threads_nested_media
+        original_download = self.downloader.download_with_format
+        original_direct_download = self.threads.download_direct_url
+        original_fallback = self.threads.download_threads_fallback
+        original_resolver = self.threads.resolve_threads_nested_media
         source_url = "https://www.threads.com/share/BCOTfVocy9/"
         video_url = "https://scontent-fra3-2.cdninstagram.com/target.mp4?token=target"
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            self.bot.DOWNLOAD_DIR = tmpdir
+            self.enterContext(patch.object(self.config, "DOWNLOAD_DIR", tmpdir))
 
             def fail_download(url, *args, **kwargs):
                 del args, kwargs
@@ -625,24 +629,24 @@ class PlatformParsingTest(unittest.TestCase):
             def fallback(*args, **kwargs):
                 raise AssertionError("generic fallback must not run for linked inline media")
 
-            self.bot.download_with_format = fail_download
-            self.bot.download_direct_url = direct_download
-            self.bot.download_threads_fallback = fallback
-            self.bot.resolve_threads_nested_media = lambda url: ("video", video_url)
+            self.downloader.download_with_format = fail_download
+            self.threads.download_direct_url = direct_download
+            self.threads.download_threads_fallback = fallback
+            self.threads.resolve_threads_nested_media = lambda url: ("video", video_url)
             try:
-                result = self.bot.download_video(source_url, 1, "threads")
+                result = self.downloader.download_video(source_url, 1, "threads")
                 with open(result, "rb") as file_obj:
                     content = file_obj.read()
             finally:
-                self.bot.download_with_format = original_download
-                self.bot.download_direct_url = original_direct_download
-                self.bot.download_threads_fallback = original_fallback
-                self.bot.resolve_threads_nested_media = original_resolver
+                self.downloader.download_with_format = original_download
+                self.threads.download_direct_url = original_direct_download
+                self.threads.download_threads_fallback = original_fallback
+                self.threads.resolve_threads_nested_media = original_resolver
 
         self.assertEqual(content, b"linked-video")
 
     def test_download_video_stops_after_first_threads_rate_limit(self):
-        original_download = self.bot.download_with_format
+        original_download = self.downloader.download_with_format
         attempts = 0
 
         def fail_download(*args, **kwargs):
@@ -654,19 +658,19 @@ class PlatformParsingTest(unittest.TestCase):
                 "HTTP Error 429: Too Many Requests"
             )
 
-        self.bot.download_with_format = fail_download
+        self.downloader.download_with_format = fail_download
         try:
             with self.assertRaisesRegex(
-                self.bot.UserFacingError,
+                self.utils.UserFacingError,
                 "Threads временно ограничил запросы с сервера",
             ):
-                self.bot.download_video(
+                self.downloader.download_video(
                     "https://www.threads.com/share/BCOTfVocy9/",
                     1,
                     "threads",
                 )
         finally:
-            self.bot.download_with_format = original_download
+            self.downloader.download_with_format = original_download
 
         self.assertEqual(attempts, 1)
 
