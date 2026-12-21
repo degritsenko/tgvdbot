@@ -12,6 +12,7 @@ services:
     volumes:
       - ./cookies:/app/cookies:ro
       - ./downloads:/app/downloads
+      - youtube-session:/root/.local/state/tgvdbot
     depends_on:
       - telegram-bot-api
 
@@ -27,4 +28,5 @@ services:
       - ./downloads:/app/downloads:ro
 
 volumes:
+  youtube-session:
   telegram-data:

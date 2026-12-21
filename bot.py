@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import html
 import http.client
 import http.cookiejar
@@ -798,6 +799,44 @@ def download_with_format(url: str, outtmpl: str, platform: str, format_selector:
     return _download_with_format(url, outtmpl, platform, format_selector)
 
 
+def youtube_session(cookie_copy):
+    directory = os.path.expanduser("~/.local/state/tgvdbot")
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    os.chmod(directory, 0o700)
+    path = os.path.join(directory, "youtube.txt")
+    with open(cookie_copy, "rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    marker = f"# tgvdbot-source {digest}\n".encode()
+    if os.path.isfile(path):
+        with open(path, "rb") as saved:
+            if saved.read(len(marker)) == marker:
+                try:
+                    if validate_cookie_file(path):
+                        with open(cookie_copy, "wb") as target:
+                            shutil.copyfileobj(saved, target)
+                        logger.info("YouTube cookies: using saved session")
+                        return path, marker
+                except UserFacingError:
+                    logger.warning("Invalid saved YouTube session; using original export")
+    logger.info("YouTube cookies: using original export")
+    return path, marker
+
+
+def save_youtube_session(cookie_copy, path, marker):
+    try:
+        if not validate_cookie_file(cookie_copy):
+            return
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(path)) as staging:
+            pending = os.path.join(staging, "youtube.txt")
+            with open(cookie_copy, "rb") as source, open(pending, "wb") as target:
+                os.fchmod(target.fileno(), 0o600)
+                target.write(marker)
+                shutil.copyfileobj(source, target)
+            os.replace(pending, path)
+    except (OSError, UserFacingError):
+        logger.warning("Could not save YouTube session; previous copy retained")
+
+
 def _download_with_format(url: str, outtmpl: str, platform: str, format_selector: str, use_cookies: bool = True) -> str:
     if platform == "facebook":
         url = resolve_facebook_url(url)
@@ -806,10 +845,13 @@ def _download_with_format(url: str, outtmpl: str, platform: str, format_selector
         ydl_opts.pop("cookiefile", None)
     # yt-dlp saves cookies on close, including after failed extraction.
     with tempfile.TemporaryDirectory(prefix="tgvdbot-cookies-") as temp_dir:
+        session = None
         if "cookiefile" in ydl_opts:
             cookie_copy = os.path.join(temp_dir, "cookies.txt")
             shutil.copyfile(ydl_opts["cookiefile"], cookie_copy)
             os.chmod(cookie_copy, 0o600)
+            if platform == "youtube":
+                session = youtube_session(cookie_copy)
             secret_values = validate_cookie_file(cookie_copy)
             ydl_opts["logger"].add_secrets(secret_values)
             ydl_opts["cookiefile"] = cookie_copy
@@ -831,7 +873,10 @@ def _download_with_format(url: str, outtmpl: str, platform: str, format_selector
                 info = ydl.process_ie_result(info, download=True)
             else:
                 info = ydl.extract_info(url, download=True)
-            return info.get("_filename") or ydl.prepare_filename(info)
+            filename = info.get("_filename") or ydl.prepare_filename(info)
+        if session and os.path.isfile(filename):
+            save_youtube_session(cookie_copy, *session)
+        return filename
 
 
 def video_duration(path):

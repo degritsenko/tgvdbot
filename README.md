@@ -32,6 +32,10 @@ Export in Netscape format from a dedicated account. Never commit cookies or `.en
 | Threads | `cookies/threads.txt` | Login-gated posts |
 | YouTube | `cookies/youtube.txt` | Sign-in prompts |
 
+After successful YouTube downloads, the bot saves updated cookies in the private
+`youtube-session` volume. Replacing the read-only export with different contents
+resets the working session. Revoked sessions still require a fresh export.
+
 ## Local Bot API (2000 MB)
 
 Create `.env` next to `docker-compose.local.yaml` using credentials from [my.telegram.org](https://my.telegram.org/apps):
