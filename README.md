@@ -1,6 +1,6 @@
 # tgvdbot
 
-Telegram video downloader for **YouTube** (including Shorts, up to 720p), **X**, **Instagram**, **Threads** and **public Facebook Reels**. No playlists or live streams.
+Telegram video downloader for **YouTube** (videos, Shorts and archived streams up to 720p), **X**, **Instagram**, **Threads** and **public Facebook Reels**. No playlists or ongoing streams.
 
 Choose one standalone Compose file: cloud or local.
 

@@ -621,12 +621,12 @@ def youtube_url(url):
         code = parsed.path[1:].rstrip("/")
     elif parsed.path == "/watch":
         code = parse_qs(parsed.query).get("v", [""])[0]
-    elif parsed.path.startswith("/shorts/"):
-        code = parsed.path[8:].rstrip("/")
+    elif parsed.path.startswith(("/shorts/", "/live/")):
+        code = parsed.path.split("/", 2)[2].rstrip("/")
     else:
         code = ""
     if not re.fullmatch(r"[a-zA-Z0-9_-]{11}", code):
-        raise UserFacingError("Пришли ссылку на одно видео YouTube или Shorts, не на плейлист или эфир.")
+        raise UserFacingError("Пришли ссылку на одно видео YouTube, Shorts или запись эфира.")
     return f"https://www.youtube.com/watch?v={code}"
 
 
@@ -809,7 +809,9 @@ def _download_with_format(url: str, outtmpl: str, platform: str, format_selector
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             if platform == "youtube":
                 info = ydl.extract_info(url, download=False, process=False)
-                if info.get("is_live") or info.get("live_status") in {"is_live", "is_upcoming", "post_live"}:
+                if info.get("live_status") == "post_live":
+                    raise UserFacingError("YouTube ещё обрабатывает запись эфира. Попробуй позже.")
+                if info.get("is_live") or info.get("live_status") in {"is_live", "is_upcoming"}:
                     raise UserFacingError("Прямые трансляции YouTube не поддерживаются.")
                 if info.get("_type", "video") != "video" or info.get("id") != url.split("v=")[-1]:
                     raise UserFacingError("Нужна ссылка на одно видео YouTube.")
